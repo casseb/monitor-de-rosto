@@ -58,7 +58,7 @@ const $ = id => document.getElementById(id), v = $('v'), palco = $('palco'), P =
 const COR = {dormindo:'#6ed26e', acordado:'#ffbe28', chorando:'#ff5a5a', sem_rosto:'#b99cff', iniciando:'#a9b0b7'};
 const NOME = {dormindo:'Dormindo', acordado:'Acordado', chorando:'Chorando', sem_rosto:'Não vejo o rosto', iniciando:'Observando...'};
 const INTERVALO = 60; // segundos. Ritmo de demonstração; no uso real será mais espaçado.
-const BIP = {dormindo:'1 bip por minuto', acordado:'2 bips por minuto', chorando:'Som contínuo', sem_rosto:'Aponte para o rosto. 3 bips por minuto se continuar assim', iniciando:'Juntando os primeiros segundos'};
+const BIP = {dormindo:'1 bip por minuto', acordado:'2 bips por minuto', chorando:'Bipes sem parar', sem_rosto:'Aponte para o rosto. 3 bips por minuto se continuar assim', iniciando:'Juntando os primeiros segundos'};
 const PADRAO = {olho:.15, boca:.35};
 let lim = {...PADRAO};
 try { lim = {...lim, ...JSON.parse(localStorage.getItem('limites') || '{}')}; } catch {}
@@ -234,39 +234,44 @@ $('bCopia').onclick = async () => {
 };
 
 // Sons. O bip de vida só sai se a análise está mesmo rodando; se a câmera parar, toca o alarme de falha.
-let audio, choro, prox = 0;
+let audio, choroIni = 0, choroProx = 0, prox = 0;
 const somLigado = () => $('bSom').getAttribute('aria-pressed') === 'true';
 function ligarAudio() { // o navegador só libera som depois de um toque na tela
   audio ??= new (window.AudioContext || window.webkitAudioContext)();
   if (audio.state !== 'running') audio.resume().catch(() => {});
 }
-function apitar(hz, n, dur = .18) {
-  if (!audio || !somLigado()) return;
-  for (let i = 0; i < n; i++) {
-    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + .03 + i * (dur + .17);
-    o.frequency.value = hz; g.gain.value = .5; o.connect(g).connect(audio.destination); o.start(t); o.stop(t + dur);
-  }
+function nota(hz, quando, dur, vol) { // entra e sai suave, sem estalo
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + .03 + quando;
+  o.frequency.value = hz; o.connect(g).connect(audio.destination);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .02);
+  g.gain.setValueAtTime(vol, t + dur * .5); g.gain.linearRampToValueAtTime(0, t + dur);
+  o.start(t); o.stop(t + dur);
 }
-function tomContinuo(liga) {
-  liga = liga && audio && somLigado();
-  if (liga && !choro) {
-    const g = audio.createGain(); g.gain.value = .5; choro = audio.createOscillator();
-    choro.frequency.value = 2500; choro.connect(g).connect(audio.destination); choro.start();
-  } else if (!liga && choro) { choro.stop(); choro = null; }
+function apitar(hz, n, dur = .18) {
+  if (audio && somLigado()) for (let i = 0; i < n; i++) nota(hz, i * (dur + .17), dur, .35);
+}
+function bipesChoro(liga) { // "bi-bip" a cada segundo; começa baixo e chega ao volume cheio em 10 s
+  const agora = performance.now();
+  if (!liga) { choroIni = 0; return; }
+  if (!choroIni) choroIni = choroProx = agora;
+  if (agora < choroProx || !audio || !somLigado()) return;
+  const vol = .15 + .35 * Math.min(1, (agora - choroIni) / 10000);
+  nota(660, 0, .18, vol); nota(880, .22, .22, vol);
+  choroProx = agora + 1000;
 }
 function sons() {
   const agora = performance.now();
   const rodando = det && !document.hidden && ultE && (aoVivo || (!v.paused && !v.ended));
   if (rodando && aoVivo && agora - ultima > 10000) { // câmera travada ou desligada
-    tomContinuo(false);
+    bipesChoro(false);
     $('estado').textContent = 'Falha na câmera'; $('bip').textContent = 'A imagem parou. Desligue e ligue a câmera.';
     if (agora >= prox || prox - agora > 2000) { apitar(500, 2, .4); prox = agora + 2000; }
     return;
   }
-  tomContinuo(rodando && ultE === 'chorando');
+  bipesChoro(rodando && ultE === 'chorando');
   if (!ultE) return;
   const n = {dormindo: 1, acordado: 2, sem_rosto: 3}[ultE];
-  if (rodando && n && agora >= prox) { apitar(1000, n); prox = agora + INTERVALO * 1000; }
+  if (rodando && n && agora >= prox) { apitar(780, n); prox = agora + INTERVALO * 1000; }
   $('bip').textContent = BIP[ultE] + (rodando && n && ultE !== 'sem_rosto' ? '. Próximo em ' + Math.ceil((prox - agora) / 1000) + ' s' : '');
 }
 setInterval(sons, 500);
@@ -275,7 +280,7 @@ setInterval(sons, 500);
 let fluxo, grav, trava;
 function desligarCamera() {
   if (grav && grav.state !== 'inactive') grav.stop();
-  fluxo && fluxo.getTracks().forEach(t => t.stop()); fluxo = null; foto = null; aoVivo = false; ultE = ''; tomContinuo(false);
+  fluxo && fluxo.getTracks().forEach(t => t.stop()); fluxo = null; foto = null; aoVivo = false; ultE = ''; bipesChoro(false);
   trava && trava.release().catch(() => {}); trava = null;
   $('bGrava').hidden = true; $('bCam').textContent = 'Câmera ao vivo';
 }
