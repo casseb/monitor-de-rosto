@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monitor de rosto</title>
+<meta name="claude:search" content="Página de celular que lê o rosto em um vídeo e mostra se os olhos estão abertos ou fechados e se a boca está aberta. A pessoa escolhe um vídeo, dá play e vê a malha do rosto, o estado em letras grandes e um gráfico. Tela escura com verde, amarelo e vermelho. Também chamada de detector de choro por vídeo.">
+<style>
+:root{color-scheme:dark;--bg:#16181b;--p:#262b31;--ink:#f2f2f2;--fr:#a9b0b7;--cor:#a9b0b7}
+*{box-sizing:border-box;min-width:0}
+body{margin:0 auto;max-width:620px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:12px 16px 32px}
+h1{font-size:34px;line-height:1.1;margin:0;color:var(--cor)}
+p{margin:4px 0}.f{color:var(--fr);font-size:14px}
+#palco{display:block;width:100%;aspect-ratio:1;background:#000;border-radius:10px;margin:10px 0}
+#graf{display:block;width:100%;height:120px;background:var(--p);border-radius:10px;touch-action:none}
+.l{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+button,.b{flex:1 1 auto;min-height:48px;padding:10px 14px;border:0;border-radius:10px;background:var(--p);color:var(--ink);font:600 16px system-ui,sans-serif;text-align:center;cursor:pointer;display:flex;align-items:center;justify-content:center}
+button.ok,.b.ok{background:var(--ink);color:#16181b}
+button[aria-pressed=true]{outline:2px solid var(--ink)}
+button:disabled{opacity:.45}
+button:focus-visible,.b:focus-within,summary:focus-visible{outline:3px solid #7ab8ff}
+.b input{position:absolute;opacity:0;width:1px;height:1px}
+.m{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.m b{display:block;font-size:17px;color:var(--ink);white-space:pre-line;line-height:1.25;min-height:2.5em}
+details{margin-top:14px}summary{min-height:44px;font-weight:600;cursor:pointer;padding:10px 0}
+label.s{display:block;margin:10px 0}input[type=range]{width:100%;height:36px}
+video{position:absolute;width:2px;height:2px;opacity:.01;pointer-events:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1 id="estado" aria-live="polite">Carregando...</h1>
+<p id="bip" class="f">Baixando o reconhecimento de rosto. A primeira vez demora mais.</p>
+<canvas id="palco" width="720" height="720" aria-label="Vídeo com a malha do rosto"></canvas>
+<div class="m"><div class="f">Olhos<b id="mo">-</b></div><div class="f">Boca<b id="mb">-</b></div><div class="f">Rosto<b id="mr">-</b></div></div>
+<div class="l">
+<label class="b ok" id="bArq">Escolher vídeo<input id="arq" type="file" accept="video/*"></label>
+<button id="bCam" class="ok" hidden>Câmera ao vivo</button>
+<button id="bPlay" disabled>Play</button>
+<button id="bGrava" hidden>Gravar</button>
+</div>
+<canvas id="graf" aria-label="Gráfico da abertura dos olhos"></canvas>
+<div class="l"><button id="bZoom" aria-pressed="true">Rosto de perto</button><button id="bSom" aria-pressed="false">Som</button></div>
+<p><b>O que você está vendo agora?</b> <span class="f">Toque quando ele mudar, para comparar com o programa.</span></p>
+<div class="l" id="marcas"><button data-e="dormindo">Dormindo</button><button data-e="acordado">Acordado</button><button data-e="chorando">Chorando</button></div>
+<div class="l"><button id="bCopia">Copiar resultado</button></div>
+<textarea id="txt" hidden readonly rows="6" style="width:100%;font-size:16px"></textarea>
+<details><summary>Calibrar</summary>
+<label class="s">Olho conta como aberto a partir de <b id="vo"></b><input id="ro" type="range" min="0.08" max="0.30" step="0.01"></label>
+<label class="s">Boca conta como bem aberta a partir de <b id="vb"></b><input id="rb" type="range" min="0.15" max="0.90" step="0.01"></label>
+<div class="l"><button id="bPadrao">Voltar ao padrão</button></div>
+</details>
+<p class="f">Protótipo em teste. A detecção de choro ainda não foi validada e nada aqui substitui o oxímetro. O vídeo é analisado dentro do celular e não é enviado a lugar nenhum.</p>
+<video id="v" playsinline muted></video>
+<script type="module">
+import {FaceLandmarker, FilesetResolver} from './vision_bundle.mjs';
+const $ = id => document.getElementById(id), v = $('v'), palco = $('palco'), P = palco.getContext('2d');
+const COR = {dormindo:'#6ed26e', acordado:'#ffbe28', chorando:'#ff5a5a', sem_rosto:'#b99cff', iniciando:'#a9b0b7'};
+const NOME = {dormindo:'Dormindo', acordado:'Acordado', chorando:'Chorando', sem_rosto:'Não vejo o rosto', iniciando:'Observando...'};
+const BIP = {dormindo:'O aparelho daria 1 bip a cada 5 minutos', acordado:'O aparelho daria 2 bips agora e a cada 5 minutos',
+  chorando:'O aparelho tocaria sem parar', sem_rosto:'Aponte para o rosto, de cima e de frente', iniciando:'Juntando os primeiros segundos'};
+const PADRAO = {olho:.15, boca:.35};
+let lim = {...PADRAO};
+try { lim = {...lim, ...JSON.parse(localStorage.getItem('limites') || '{}')}; } catch {}
+
+// Mesma regra do programa do PC (estados.py), sem o movimento: na mão, a câmera balança e atrapalha.
+class Classificador {
+  constructor() { this.h = []; this.e = 'iniciando'; this.ini = null; this.choro = null; }
+  passo(s) {
+    if (this.ini === null) this.ini = this.rosto = s.t;
+    if (s.r) this.rosto = s.t;
+    this.h.push(s);
+    while (s.t - this.h[0].t > 8) this.h.shift();
+    const d = s.t - this.ini;
+    const c = this.h.filter(x => x.r && x.b > lim.boca && x.o < lim.olho).length;
+    if (d >= 7.6 && c >= .6 * this.h.length) this.choro = s.t;
+    if (this.choro !== null && s.t - this.choro <= 15) return this.e = 'chorando';
+    if (s.t - this.rosto >= 3) return this.e = 'sem_rosto';
+    const j = this.h.filter(x => x.r && s.t - x.t <= 6);
+    if (d >= 5.7 && j.length >= 5) {
+      const a = j.filter(x => x.o > lim.olho).length / j.length;
+      if (a >= .5) this.e = 'acordado';
+      else if (a <= .1) this.e = 'dormindo';
+      else if (this.e !== 'acordado' && this.e !== 'dormindo') this.e = 'acordado';
+    } else if (this.e === 'chorando') this.e = 'acordado';
+    return this.e;
+  }
+}
+
+let det, cls = new Classificador(), am = [], marcas = [], caixa = null, vista = null, aoVivo = false, t0 = 0, ultT = -1, ultE = '', nomeArq = '', url = '';
+const rec = document.createElement('canvas'); rec.width = rec.height = 640;
+const R = rec.getContext('2d', {willReadFrequently: false});
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const olho = (p, i) => (dist(p[i[1]], p[i[5]]) + dist(p[i[2]], p[i[4]])) / (2 * dist(p[i[0]], p[i[3]]) || 1);
+
+function detectar(x, y, l) { // recorte quadrado em pixels do vídeo
+  R.fillStyle = '#000'; R.fillRect(0, 0, 640, 640);
+  R.drawImage(v, x, y, l, l, 0, 0, 640, 640);
+  const f = det.detect(rec).faceLandmarks[0];
+  return f && f.map(a => ({x: x + a.x * l, y: y + a.y * l}));
+}
+function acharRosto() {
+  const W = v.videoWidth, H = v.videoHeight, L = Math.max(W, H);
+  let p = caixa && detectar(...caixa);
+  if (!p) p = detectar((W - L) / 2, (H - L) / 2, L);
+  if (!p) { caixa = null; return null; }
+  const xs = p.map(a => a.x), ys = p.map(a => a.y);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), m = Math.max(x1 - x0, y1 - y0);
+  caixa = [(x0 + x1) / 2 - m * .9, (y0 + y1) / 2 - m * .9, m * 1.8];
+  return p;
+}
+function linhas(p, con, cor, w, f) {
+  P.strokeStyle = cor; P.lineWidth = w; P.beginPath();
+  for (const c of con) { const a = f(p[c.start]), b = f(p[c.end]); P.moveTo(a[0], a[1]); P.lineTo(b[0], b[1]); }
+  P.stroke();
+}
+function desenhar(p, s, e) {
+  const W = v.videoWidth, H = v.videoHeight, L = Math.max(W, H), S = palco.width;
+  const cheio = [(W - L) / 2, (H - L) / 2, L];
+  const alvo = p && $('bZoom').getAttribute('aria-pressed') === 'true' ? caixa : cheio;
+  vista = vista && alvo !== cheio ? vista.map((a, i) => a + (alvo[i] - a) * .35) : [...alvo];
+  const [x, y, l] = vista, k = S / l, f = a => [(a.x - x) * k, (a.y - y) * k];
+  P.fillStyle = '#000'; P.fillRect(0, 0, S, S);
+  P.drawImage(v, x, y, l, l, 0, 0, S, S);
+  if (!p) return;
+  const cor = s.o > lim.olho ? COR.acordado : COR.dormindo;
+  linhas(p, FaceLandmarker.FACE_LANDMARKS_TESSELATION, 'rgba(160,215,215,.4)', 1, f);
+  linhas(p, FaceLandmarker.FACE_LANDMARKS_LEFT_EYE, cor, 4, f);
+  linhas(p, FaceLandmarker.FACE_LANDMARKS_RIGHT_EYE, cor, 4, f);
+  linhas(p, FaceLandmarker.FACE_LANDMARKS_LIPS, '#ff7ac8', 4, f);
+}
+function mostrarEstado(s, e) {
+  $('estado').textContent !== NOME[e] && ($('estado').textContent = NOME[e]);
+  $('bip').textContent = BIP[e];
+  document.documentElement.style.setProperty('--cor', COR[e]);
+  $('mo').textContent = s.r ? (s.o > lim.olho ? 'abertos' : 'fechados') + '\n' + s.o.toFixed(2) : '-';
+  $('mb').textContent = s.r ? (s.b > lim.boca ? 'aberta' : s.b > .1 ? 'entreaberta' : 'fechada') + '\n' + s.b.toFixed(2) : '-';
+  $('mr').textContent = s.r ? 'encontrado' : 'não achei';
+  if (e !== ultE) tocar(e);
+  ultE = e;
+}
+function grafico() {
+  const c = $('graf'), r = devicePixelRatio || 1, L = c.clientWidth, A = c.clientHeight;
+  if (c.width !== Math.round(L * r)) { c.width = L * r; c.height = A * r; }
+  const g = c.getContext('2d'); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, L, A);
+  const fim = am.length ? am[am.length - 1].t : 0, tam = aoVivo ? 30 : v.duration || 1, ini = aoVivo ? Math.max(0, fim - 30) : 0;
+  const x = t => (t - ini) / tam * L, y = o => A - 34 - Math.min(o, .3) / .3 * (A - 46);
+  for (const [i, lista] of [am, marcas].entries()) for (let n = 0; n < lista.length; n++) {
+    const a = lista[n], b = lista[n + 1];
+    g.fillStyle = COR[a.e]; const xa = x(a.t), xb = b ? x(b.t) : i ? x(fim) : xa + 3;
+    g.fillRect(xa, A - 28 + i * 14, Math.max(1, xb - xa + .5), 12);
+  }
+  g.strokeStyle = '#69717a'; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(0, y(lim.olho)); g.lineTo(L, y(lim.olho)); g.stroke(); g.setLineDash([]);
+  g.lineWidth = 2.5;
+  for (let n = 1; n < am.length; n++) {
+    const a = am[n - 1], b = am[n]; if (!a.r || !b.r || b.t - a.t > 1 || a.t < ini) continue;
+    g.strokeStyle = b.o > lim.olho ? COR.acordado : COR.dormindo;
+    g.beginPath(); g.moveTo(x(a.t), y(a.o)); g.lineTo(x(b.t), y(b.o)); g.stroke();
+  }
+  if (!aoVivo && v.duration) { g.fillStyle = '#fff'; g.fillRect(x(v.currentTime) - 1, 0, 2, A); }
+}
+function analisar() {
+  const t = aoVivo ? (performance.now() - t0) / 1000 : v.currentTime;
+  const p = acharRosto();
+  const larg = p && dist(p[78], p[308]);
+  const s = {t, r: !!p, o: p ? Math.max(olho(p, [362,385,387,263,373,380]), olho(p, [33,160,158,133,153,144])) : 0, b: p && larg ? dist(p[13], p[14]) / larg : 0};
+  if (!am.length || t > am[am.length - 1].t) { s.e = cls.passo(s); am.push(s); if (aoVivo && am.length > 20000) am.splice(0, 5000); }
+  else s.e = (am.findLast(a => a.t <= t) || am[0]).e;
+  desenhar(p, s, s.e); mostrarEstado(s, s.e); grafico();
+}
+let ultima = 0;
+function ciclo(agora) {
+  requestAnimationFrame(ciclo);
+  if (!det || v.readyState < 2 || !v.videoWidth || agora - ultima < 60) return;
+  if (v.currentTime === ultT) return;
+  ultima = agora; ultT = v.currentTime;
+  try { analisar(); } catch (e) { erro(e); }
+}
+function erro(e) { $('estado').textContent = 'Algo deu errado'; $('bip').textContent = String(e && e.message || e).slice(0, 200); console.error(e); }
+function zerar() { cls = new Classificador(); am = []; marcas = []; caixa = vista = null; ultT = -1; ultE = ''; $('txt').hidden = true; }
+function reclassificar() {
+  const c = new Classificador(); for (const s of am) s.e = c.passo(s); cls = c;
+  $('vo').textContent = lim.olho.toFixed(2); $('vb').textContent = lim.boca.toFixed(2); $('ro').value = lim.olho; $('rb').value = lim.boca;
+  if (am.length) { const s = am.findLast(a => aoVivo || a.t <= v.currentTime + .05) || am[0]; mostrarEstado(s, s.e); }
+  grafico();
+  try { localStorage.setItem('limites', JSON.stringify(lim)); } catch {}
+}
+
+$('arq').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  e.target.value = ''; desligarCamera(); zerar();
+  if (url) URL.revokeObjectURL(url);
+  nomeArq = f.name; v.srcObject = null; v.src = url = URL.createObjectURL(f);
+  $('bPlay').disabled = false; $('bPlay').hidden = false; v.play().catch(() => {});
+};
+v.onerror = () => v.src && erro('O celular não conseguiu abrir este vídeo.');
+v.onplay = () => $('bPlay').textContent = 'Pausa';
+v.onpause = v.onended = () => $('bPlay').textContent = 'Play';
+$('bPlay').onclick = () => v.paused ? v.play() : v.pause();
+$('graf').onpointerdown = e => { // volta a ver um trecho já analisado
+  if (aoVivo || !am.length) return;
+  v.currentTime = Math.min(e.offsetX / $('graf').clientWidth * v.duration, am[am.length - 1].t);
+};
+for (const id of ['bZoom', 'bSom']) $(id).onclick = e => {
+  const b = e.currentTarget; b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true');
+  if (id === 'bSom') { audio ??= new AudioContext(); audio.resume(); } else ultT = -1;
+};
+$('marcas').onclick = e => {
+  const m = e.target.dataset.e; if (!m || !am.length) return;
+  const t = aoVivo ? am[am.length - 1].t : v.currentTime;
+  marcas = marcas.filter(a => a.t < t); marcas.push({t, e: m}); grafico();
+};
+$('ro').oninput = e => { lim.olho = +e.target.value; reclassificar(); };
+$('rb').oninput = e => { lim.boca = +e.target.value; reclassificar(); };
+$('bPadrao').onclick = () => { lim = {...PADRAO}; reclassificar(); };
+
+const trechos = l => l.reduce((r, a) => { if (!r.length || r[r.length - 1].e !== a.e) r.push({t: a.t, e: a.e}); return r; }, []).map(a => a.t.toFixed(1) + 's ' + a.e).join(', ') || 'nada';
+$('bCopia').onclick = async () => {
+  const med = am.filter((a, i) => i % Math.ceil(am.length / 120) === 0).map(a => `${a.t.toFixed(1)};${a.r ? a.o.toFixed(2) : ''};${a.r ? a.b.toFixed(2) : ''}`).join('\n');
+  const s = `Vídeo: ${aoVivo ? 'câmera ao vivo' : nomeArq}\nLimites: olho ${lim.olho}, boca ${lim.boca}\nPrograma: ${trechos(am)}\nEu vi: ${trechos(marcas)}\ntempo;olho;boca\n${med}`;
+  $('txt').value = s;
+  try { await navigator.clipboard.writeText(s); $('bCopia').textContent = 'Copiado'; } catch { $('txt').hidden = false; $('txt').select(); }
+  setTimeout(() => $('bCopia').textContent = 'Copiar resultado', 2000);
+};
+
+let audio, toque;
+function apito(hz, ini, dur) {
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + ini;
+  o.frequency.value = hz; g.gain.value = .3; o.connect(g).connect(audio.destination); o.start(t); o.stop(t + dur);
+}
+function tocar(e) {
+  clearInterval(toque);
+  const som = () => audio && $('bSom').getAttribute('aria-pressed') === 'true';
+  if (!som()) { if (e !== 'chorando') return; }
+  if (e === 'dormindo') apito(1000, 0, .15);
+  if (e === 'acordado') { apito(1000, 0, .15); apito(1000, .3, .15); }
+  if (e === 'chorando') toque = setInterval(() => { if (ultE !== 'chorando' || (!aoVivo && v.paused)) return; som() && apito(2500, 0, .8); }, 900);
+}
+
+// Câmera ao vivo: só onde o navegador deixa (a página dentro do Claude não pode usar a câmera).
+let fluxo, grav, trava;
+function desligarCamera() {
+  if (grav && grav.state !== 'inactive') grav.stop();
+  fluxo && fluxo.getTracks().forEach(t => t.stop()); fluxo = null; aoVivo = false;
+  trava && trava.release().catch(() => {}); trava = null;
+  $('bGrava').hidden = true; $('bCam').textContent = 'Câmera ao vivo';
+}
+async function ligarCamera() {
+  if (fluxo) { desligarCamera(); v.srcObject = null; return; }
+  try {
+    fluxo = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: 'environment', width: {ideal: 1280}, height: {ideal: 720}}});
+  } catch (e) { return erro('Não consegui usar a câmera. Confira se você permitiu o acesso. (' + e.name + ')'); }
+  zerar(); aoVivo = true; t0 = performance.now(); v.removeAttribute('src'); v.srcObject = fluxo; await v.play();
+  $('bPlay').hidden = true; $('bGrava').hidden = !window.MediaRecorder; $('bCam').textContent = 'Desligar câmera';
+  try { trava = await navigator.wakeLock.request('screen'); } catch {}
+}
+$('bCam').onclick = ligarCamera;
+document.addEventListener('visibilitychange', async () => { if (fluxo && !document.hidden) try { trava = await navigator.wakeLock.request('screen'); } catch {} });
+$('bGrava').onclick = () => {
+  if (grav && grav.state === 'recording') return grav.stop();
+  const tipo = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)), partes = [];
+  grav = new MediaRecorder(fluxo, {mimeType: tipo, videoBitsPerSecond: 4e6});
+  grav.ondataavailable = e => e.data.size && partes.push(e.data);
+  grav.onstop = () => {
+    $('bGrava').textContent = 'Gravar';
+    const a = document.createElement('a'), u = URL.createObjectURL(new Blob(partes, {type: tipo}));
+    a.href = u; a.download = 'video-' + new Date().toISOString().slice(0, 19).replace(/\D/g, '') + (tipo.includes('mp4') ? '.mp4' : '.webm'); a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+  };
+  grav.start(1000); $('bGrava').textContent = 'Parar e salvar';
+};
+
+navigator.serviceWorker?.register('./sw.js').catch(() => {});
+reclassificar(); requestAnimationFrame(ciclo);
+try {
+  const politica = document.permissionsPolicy || document.featurePolicy;
+  const podeCamera = navigator.mediaDevices?.getUserMedia && (politica ? politica.allowsFeature('camera') : window.top === window);
+  $('bCam').hidden = !podeCamera;
+  const base = new URL('wasm', location.href.split(/[?#]/)[0]).href;
+  const fs = await FilesetResolver.forVisionTasks(base);
+  const r = await fetch('./modelo.task'); if (!r.ok) throw new Error('modelo: ' + r.status);
+  const modelo = new Uint8Array(await r.arrayBuffer());
+  const criar = delegate => FaceLandmarker.createFromOptions(fs, {baseOptions: {modelAssetBuffer: modelo.slice(), delegate}, runningMode: 'IMAGE', numFaces: 1, minFaceDetectionConfidence: .3, minFacePresenceConfidence: .3});
+  try { det = await criar('GPU'); det.detect(rec); } catch (e) { console.warn('GPU falhou, usando CPU', e); det = await criar('CPU'); }
+  if (!am.length) { $('estado').textContent = 'Pronto'; $('bip').textContent = podeCamera ? 'Ligue a câmera ou escolha um vídeo.' : 'Filme com a câmera do celular e escolha o vídeo aqui.'; }
+} catch (e) { erro(e); }
+</script>
+</body>
+</html>
