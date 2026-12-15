@@ -66,13 +66,14 @@ try { lim = {...lim, ...JSON.parse(localStorage.getItem('limites') || '{}')}; } 
 // Mesma regra do programa do PC (estados.py), sem o movimento: na mão, a câmera balança e atrapalha.
 class Classificador {
   constructor() { this.h = []; this.e = 'iniciando'; this.ini = null; this.choro = null; }
+  // Boca escancarada conta sozinha: com o rosto contraído, a medida do olho erra e pode dar "aberto".
   passo(s) {
     if (this.ini === null) this.ini = this.rosto = s.t;
     if (s.r) this.rosto = s.t;
     this.h.push(s);
     while (s.t - this.h[0].t > 8) this.h.shift();
     const d = s.t - this.ini;
-    const c = this.h.filter(x => x.r && x.b > lim.boca && x.o < lim.olho).length;
+    const c = this.h.filter(x => x.r && (x.b > lim.boca + .15 || x.b > lim.boca && x.o < lim.olho)).length;
     if (d >= 7.6 && c >= .6 * this.h.length) this.choro = s.t;
     if (this.choro !== null && s.t - this.choro <= 15) return this.e = 'chorando';
     if (s.t - this.rosto >= 3) return this.e = 'sem_rosto';
