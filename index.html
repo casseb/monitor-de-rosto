@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Monitor de rosto</title>
-<meta name="claude:search" content="Página de celular que lê o rosto em um vídeo e mostra se os olhos estão abertos ou fechados e se a boca está aberta. A pessoa escolhe um vídeo, dá play e vê a malha do rosto, o estado em letras grandes e um gráfico. Tela escura com verde, amarelo e vermelho. Também chamada de detector de choro por vídeo.">
+<meta name="claude:search" content="Página de celular que lê o rosto em um vídeo e mostra se os olhos estão abertos ou fechados e se a boca está aberta. A pessoa liga a câmera ou escolhe uma foto ou vídeo e vê a malha do rosto, o estado em letras grandes e um gráfico. Tela escura com verde, amarelo e vermelho. Também chamada de detector de choro por vídeo.">
 <style>
 :root{color-scheme:dark;--bg:#16181b;--p:#262b31;--ink:#f2f2f2;--fr:#a9b0b7;--cor:#a9b0b7}
 *{box-sizing:border-box;min-width:0}
@@ -34,13 +34,13 @@ video{position:absolute;width:2px;height:2px;opacity:.01;pointer-events:none}
 <canvas id="palco" width="720" height="720" aria-label="Vídeo com a malha do rosto"></canvas>
 <div class="m"><div class="f">Olhos<b id="mo">-</b></div><div class="f">Boca<b id="mb">-</b></div><div class="f">Rosto<b id="mr">-</b></div></div>
 <div class="l">
-<label class="b ok" id="bArq">Escolher vídeo<input id="arq" type="file" accept="video/*"></label>
+<label class="b ok" id="bArq">Foto ou vídeo<input id="arq" type="file" accept="image/*,video/*"></label>
 <button id="bCam" class="ok" hidden>Câmera ao vivo</button>
 <button id="bPlay" disabled>Play</button>
 <button id="bGrava" hidden>Gravar</button>
 </div>
 <canvas id="graf" aria-label="Gráfico da abertura dos olhos"></canvas>
-<div class="l"><button id="bZoom" aria-pressed="true">Rosto de perto</button><button id="bSom" aria-pressed="false">Som</button></div>
+<div class="l"><button id="bZoom" aria-pressed="true">Rosto de perto</button><button id="bSom" aria-pressed="true">Som ligado</button></div>
 <p><b>O que você está vendo agora?</b> <span class="f">Toque quando ele mudar, para comparar com o programa.</span></p>
 <div class="l" id="marcas"><button data-e="dormindo">Dormindo</button><button data-e="acordado">Acordado</button><button data-e="chorando">Chorando</button></div>
 <div class="l"><button id="bCopia">Copiar resultado</button></div>
@@ -50,15 +50,15 @@ video{position:absolute;width:2px;height:2px;opacity:.01;pointer-events:none}
 <label class="s">Boca conta como bem aberta a partir de <b id="vb"></b><input id="rb" type="range" min="0.15" max="0.90" step="0.01"></label>
 <div class="l"><button id="bPadrao">Voltar ao padrão</button></div>
 </details>
-<p class="f">Protótipo em teste. A detecção de choro ainda não foi validada e nada aqui substitui o oxímetro. O vídeo é analisado dentro do celular e não é enviado a lugar nenhum.</p>
+<p class="f">Protótipo em teste. A detecção de choro ainda não foi validada e nada aqui substitui o oxímetro. Os bips estão em ritmo de demonstração, de minuto em minuto. Deixe a tela acesa e esta página aberta. A imagem é analisada dentro do celular e não é enviada a lugar nenhum.</p>
 <video id="v" playsinline muted></video>
 <script type="module">
 import {FaceLandmarker, FilesetResolver} from './vision_bundle.mjs';
 const $ = id => document.getElementById(id), v = $('v'), palco = $('palco'), P = palco.getContext('2d');
 const COR = {dormindo:'#6ed26e', acordado:'#ffbe28', chorando:'#ff5a5a', sem_rosto:'#b99cff', iniciando:'#a9b0b7'};
 const NOME = {dormindo:'Dormindo', acordado:'Acordado', chorando:'Chorando', sem_rosto:'Não vejo o rosto', iniciando:'Observando...'};
-const BIP = {dormindo:'O aparelho daria 1 bip a cada 5 minutos', acordado:'O aparelho daria 2 bips agora e a cada 5 minutos',
-  chorando:'O aparelho tocaria sem parar', sem_rosto:'Aponte para o rosto, de cima e de frente', iniciando:'Juntando os primeiros segundos'};
+const INTERVALO = 60; // segundos. Ritmo de demonstração; no uso real será mais espaçado.
+const BIP = {dormindo:'1 bip por minuto', acordado:'2 bips por minuto', chorando:'Som contínuo', sem_rosto:'Aponte para o rosto. 3 bips por minuto se continuar assim', iniciando:'Juntando os primeiros segundos'};
 const PADRAO = {olho:.15, boca:.35};
 let lim = {...PADRAO};
 try { lim = {...lim, ...JSON.parse(localStorage.getItem('limites') || '{}')}; } catch {}
@@ -87,7 +87,7 @@ class Classificador {
   }
 }
 
-let det, cls = new Classificador(), am = [], marcas = [], caixa = null, vista = null, aoVivo = false, t0 = 0, ultT = -1, ultE = '', nomeArq = '', url = '';
+let foto = null, det, cls = new Classificador(), am = [], marcas = [], caixa = null, vista = null, aoVivo = false, t0 = 0, ultT = -1, ultE = '', nomeArq = '', url = '';
 const rec = document.createElement('canvas'); rec.width = rec.height = 640;
 const R = rec.getContext('2d', {willReadFrequently: false});
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -95,12 +95,12 @@ const olho = (p, i) => (dist(p[i[1]], p[i[5]]) + dist(p[i[2]], p[i[4]])) / (2 * 
 
 function detectar(x, y, l) { // recorte quadrado em pixels do vídeo
   R.fillStyle = '#000'; R.fillRect(0, 0, 640, 640);
-  R.drawImage(v, x, y, l, l, 0, 0, 640, 640);
+  R.drawImage(foto || v, x, y, l, l, 0, 0, 640, 640);
   const f = det.detect(rec).faceLandmarks[0];
   return f && f.map(a => ({x: x + a.x * l, y: y + a.y * l}));
 }
 function acharRosto() {
-  const W = v.videoWidth, H = v.videoHeight, L = Math.max(W, H);
+  const W = foto ? foto.width : v.videoWidth, H = foto ? foto.height : v.videoHeight, L = Math.max(W, H);
   let p = caixa && detectar(...caixa);
   if (!p) p = detectar((W - L) / 2, (H - L) / 2, L);
   if (!p) { caixa = null; return null; }
@@ -115,13 +115,13 @@ function linhas(p, con, cor, w, f) {
   P.stroke();
 }
 function desenhar(p, s, e) {
-  const W = v.videoWidth, H = v.videoHeight, L = Math.max(W, H), S = palco.width;
+  const W = foto ? foto.width : v.videoWidth, H = foto ? foto.height : v.videoHeight, L = Math.max(W, H), S = palco.width;
   const cheio = [(W - L) / 2, (H - L) / 2, L];
   const alvo = p && $('bZoom').getAttribute('aria-pressed') === 'true' ? caixa : cheio;
   vista = vista && alvo !== cheio ? vista.map((a, i) => a + (alvo[i] - a) * .35) : [...alvo];
   const [x, y, l] = vista, k = S / l, f = a => [(a.x - x) * k, (a.y - y) * k];
   P.fillStyle = '#000'; P.fillRect(0, 0, S, S);
-  P.drawImage(v, x, y, l, l, 0, 0, S, S);
+  P.drawImage(foto || v, x, y, l, l, 0, 0, S, S);
   if (!p) return;
   const cor = s.o > lim.olho ? COR.acordado : COR.dormindo;
   linhas(p, FaceLandmarker.FACE_LANDMARKS_TESSELATION, 'rgba(160,215,215,.4)', 1, f);
@@ -131,13 +131,12 @@ function desenhar(p, s, e) {
 }
 function mostrarEstado(s, e) {
   $('estado').textContent !== NOME[e] && ($('estado').textContent = NOME[e]);
-  $('bip').textContent = BIP[e];
-  document.documentElement.style.setProperty('--cor', COR[e]);
+    document.documentElement.style.setProperty('--cor', COR[e]);
   $('mo').textContent = s.r ? (s.o > lim.olho ? 'abertos' : 'fechados') + '\n' + s.o.toFixed(2) : '-';
   $('mb').textContent = s.r ? (s.b > lim.boca ? 'aberta' : s.b > .1 ? 'entreaberta' : 'fechada') + '\n' + s.b.toFixed(2) : '-';
   $('mr').textContent = s.r ? 'encontrado' : 'não achei';
-  if (e !== ultE) tocar(e);
-  ultE = e;
+  if (e !== ultE) prox = performance.now() + (e === 'sem_rosto' ? 10000 : 0); // muda de estado: avisa na hora
+  ultE = e; sons();
 }
 function grafico() {
   const c = $('graf'), r = devicePixelRatio || 1, L = c.clientWidth, A = c.clientHeight;
@@ -171,9 +170,12 @@ function analisar() {
 let ultima = 0;
 function ciclo(agora) {
   requestAnimationFrame(ciclo);
-  if (!det || v.readyState < 2 || !v.videoWidth || agora - ultima < 60) return;
-  if (v.currentTime === ultT) return;
-  ultima = agora; ultT = v.currentTime;
+  if (!det || agora - ultima < (foto ? 200 : 60)) return;
+  if (!foto) {
+    if (v.readyState < 2 || !v.videoWidth || v.currentTime === ultT) return;
+    ultT = v.currentTime;
+  }
+  ultima = agora;
   try { analisar(); } catch (e) { erro(e); }
 }
 function erro(e) { $('estado').textContent = 'Algo deu errado'; $('bip').textContent = String(e && e.message || e).slice(0, 200); console.error(e); }
@@ -186,24 +188,31 @@ function reclassificar() {
   try { localStorage.setItem('limites', JSON.stringify(lim)); } catch {}
 }
 
-$('arq').onchange = e => {
+$('arq').onchange = async e => {
+  ligarAudio();
   const f = e.target.files[0]; if (!f) return;
   e.target.value = ''; desligarCamera(); zerar();
   if (url) URL.revokeObjectURL(url);
-  nomeArq = f.name; v.srcObject = null; v.src = url = URL.createObjectURL(f);
+  nomeArq = f.name; v.srcObject = null;
+  if (f.type.startsWith('image/')) {
+    v.removeAttribute('src'); v.load(); url = ''; $('bPlay').hidden = true;
+    try { foto = await createImageBitmap(f); } catch { return erro('O celular não conseguiu abrir esta foto.'); }
+    aoVivo = true; t0 = performance.now(); return; // a foto parada é analisada sem parar, como uma câmera
+  }
+  v.src = url = URL.createObjectURL(f);
   $('bPlay').disabled = false; $('bPlay').hidden = false; v.play().catch(() => {});
 };
-v.onerror = () => v.src && erro('O celular não conseguiu abrir este vídeo.');
+v.onerror = () => v.getAttribute('src') && erro('O celular não conseguiu abrir este vídeo.');
 v.onplay = () => $('bPlay').textContent = 'Pausa';
 v.onpause = v.onended = () => $('bPlay').textContent = 'Play';
-$('bPlay').onclick = () => v.paused ? v.play() : v.pause();
+$('bPlay').onclick = () => (ligarAudio(), v.paused) ? v.play() : v.pause();
 $('graf').onpointerdown = e => { // volta a ver um trecho já analisado
   if (aoVivo || !am.length) return;
   v.currentTime = Math.min(e.offsetX / $('graf').clientWidth * v.duration, am[am.length - 1].t);
 };
 for (const id of ['bZoom', 'bSom']) $(id).onclick = e => {
   const b = e.currentTarget; b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true');
-  if (id === 'bSom') { audio ??= new AudioContext(); audio.resume(); } else ultT = -1;
+  if (id === 'bSom') { b.textContent = somLigado() ? 'Som ligado' : 'Som desligado'; ligarAudio(); sons(); } else ultT = -1;
 };
 $('marcas').onclick = e => {
   const m = e.target.dataset.e; if (!m || !am.length) return;
@@ -217,40 +226,66 @@ $('bPadrao').onclick = () => { lim = {...PADRAO}; reclassificar(); };
 const trechos = l => l.reduce((r, a) => { if (!r.length || r[r.length - 1].e !== a.e) r.push({t: a.t, e: a.e}); return r; }, []).map(a => a.t.toFixed(1) + 's ' + a.e).join(', ') || 'nada';
 $('bCopia').onclick = async () => {
   const med = am.filter((a, i) => i % Math.ceil(am.length / 120) === 0).map(a => `${a.t.toFixed(1)};${a.r ? a.o.toFixed(2) : ''};${a.r ? a.b.toFixed(2) : ''}`).join('\n');
-  const s = `Vídeo: ${aoVivo ? 'câmera ao vivo' : nomeArq}\nLimites: olho ${lim.olho}, boca ${lim.boca}\nPrograma: ${trechos(am)}\nEu vi: ${trechos(marcas)}\ntempo;olho;boca\n${med}`;
+  const s = `Vídeo: ${aoVivo && !foto ? 'câmera ao vivo' : nomeArq}\nLimites: olho ${lim.olho}, boca ${lim.boca}\nPrograma: ${trechos(am)}\nEu vi: ${trechos(marcas)}\ntempo;olho;boca\n${med}`;
   $('txt').value = s;
   try { await navigator.clipboard.writeText(s); $('bCopia').textContent = 'Copiado'; } catch { $('txt').hidden = false; $('txt').select(); }
   setTimeout(() => $('bCopia').textContent = 'Copiar resultado', 2000);
 };
 
-let audio, toque;
-function apito(hz, ini, dur) {
-  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + ini;
-  o.frequency.value = hz; g.gain.value = .3; o.connect(g).connect(audio.destination); o.start(t); o.stop(t + dur);
+// Sons. O bip de vida só sai se a análise está mesmo rodando; se a câmera parar, toca o alarme de falha.
+let audio, choro, prox = 0;
+const somLigado = () => $('bSom').getAttribute('aria-pressed') === 'true';
+function ligarAudio() { // o navegador só libera som depois de um toque na tela
+  audio ??= new (window.AudioContext || window.webkitAudioContext)();
+  if (audio.state !== 'running') audio.resume().catch(() => {});
 }
-function tocar(e) {
-  clearInterval(toque);
-  const som = () => audio && $('bSom').getAttribute('aria-pressed') === 'true';
-  if (!som()) { if (e !== 'chorando') return; }
-  if (e === 'dormindo') apito(1000, 0, .15);
-  if (e === 'acordado') { apito(1000, 0, .15); apito(1000, .3, .15); }
-  if (e === 'chorando') toque = setInterval(() => { if (ultE !== 'chorando' || (!aoVivo && v.paused)) return; som() && apito(2500, 0, .8); }, 900);
+function apitar(hz, n, dur = .18) {
+  if (!audio || !somLigado()) return;
+  for (let i = 0; i < n; i++) {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + .03 + i * (dur + .17);
+    o.frequency.value = hz; g.gain.value = .5; o.connect(g).connect(audio.destination); o.start(t); o.stop(t + dur);
+  }
 }
+function tomContinuo(liga) {
+  liga = liga && audio && somLigado();
+  if (liga && !choro) {
+    const g = audio.createGain(); g.gain.value = .5; choro = audio.createOscillator();
+    choro.frequency.value = 2500; choro.connect(g).connect(audio.destination); choro.start();
+  } else if (!liga && choro) { choro.stop(); choro = null; }
+}
+function sons() {
+  const agora = performance.now();
+  const rodando = det && !document.hidden && ultE && (aoVivo || (!v.paused && !v.ended));
+  if (rodando && aoVivo && agora - ultima > 10000) { // câmera travada ou desligada
+    tomContinuo(false);
+    $('estado').textContent = 'Falha na câmera'; $('bip').textContent = 'A imagem parou. Desligue e ligue a câmera.';
+    if (agora >= prox || prox - agora > 2000) { apitar(500, 2, .4); prox = agora + 2000; }
+    return;
+  }
+  tomContinuo(rodando && ultE === 'chorando');
+  if (!ultE) return;
+  const n = {dormindo: 1, acordado: 2, sem_rosto: 3}[ultE];
+  if (rodando && n && agora >= prox) { apitar(1000, n); prox = agora + INTERVALO * 1000; }
+  $('bip').textContent = BIP[ultE] + (rodando && n && ultE !== 'sem_rosto' ? '. Próximo em ' + Math.ceil((prox - agora) / 1000) + ' s' : '');
+}
+setInterval(sons, 500);
 
 // Câmera ao vivo: só onde o navegador deixa (a página dentro do Claude não pode usar a câmera).
 let fluxo, grav, trava;
 function desligarCamera() {
   if (grav && grav.state !== 'inactive') grav.stop();
-  fluxo && fluxo.getTracks().forEach(t => t.stop()); fluxo = null; aoVivo = false;
+  fluxo && fluxo.getTracks().forEach(t => t.stop()); fluxo = null; foto = null; aoVivo = false; ultE = ''; tomContinuo(false);
   trava && trava.release().catch(() => {}); trava = null;
   $('bGrava').hidden = true; $('bCam').textContent = 'Câmera ao vivo';
 }
 async function ligarCamera() {
-  if (fluxo) { desligarCamera(); v.srcObject = null; return; }
+  ligarAudio();
+  if (fluxo) { desligarCamera(); v.srcObject = null; $('estado').textContent = 'Câmera desligada'; $('bip').textContent = ''; return; }
+  foto = null;
   try {
     fluxo = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: 'environment', width: {ideal: 1280}, height: {ideal: 720}}});
   } catch (e) { return erro('Não consegui usar a câmera. Confira se você permitiu o acesso. (' + e.name + ')'); }
-  zerar(); aoVivo = true; t0 = performance.now(); v.removeAttribute('src'); v.srcObject = fluxo; await v.play();
+  zerar(); aoVivo = true; t0 = ultima = performance.now(); v.removeAttribute('src'); v.srcObject = fluxo; await v.play();
   $('bPlay').hidden = true; $('bGrava').hidden = !window.MediaRecorder; $('bCam').textContent = 'Desligar câmera';
   try { trava = await navigator.wakeLock.request('screen'); } catch {}
 }
@@ -282,7 +317,7 @@ try {
   const modelo = new Uint8Array(await r.arrayBuffer());
   const criar = delegate => FaceLandmarker.createFromOptions(fs, {baseOptions: {modelAssetBuffer: modelo.slice(), delegate}, runningMode: 'IMAGE', numFaces: 1, minFaceDetectionConfidence: .3, minFacePresenceConfidence: .3});
   try { det = await criar('GPU'); det.detect(rec); } catch (e) { console.warn('GPU falhou, usando CPU', e); det = await criar('CPU'); }
-  if (!am.length) { $('estado').textContent = 'Pronto'; $('bip').textContent = podeCamera ? 'Ligue a câmera ou escolha um vídeo.' : 'Filme com a câmera do celular e escolha o vídeo aqui.'; }
+  if (!am.length) { $('estado').textContent = 'Pronto'; $('bip').textContent = podeCamera ? 'Ligue a câmera ou escolha uma foto ou vídeo.' : 'Escolha uma foto ou um vídeo.'; }
 } catch (e) { erro(e); }
 </script>
 </body>
